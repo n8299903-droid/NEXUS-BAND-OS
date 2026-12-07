@@ -2,7 +2,7 @@ from __future__ import annotations
 import json, shutil, sys, uuid
 from pathlib import Path
 from PySide6.QtCore import Qt, QSize
-from PySide6.QtGui import QPixmap, QFont
+from PySide6.QtGui import QPixmap, QIcon, QFont
 from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout,
     QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
     QStackedWidget, QVBoxLayout, QWidget)
@@ -121,7 +121,7 @@ class Window(QMainWindow):
         self.list.clear()
         for item in self.store.items:
             path=self.store.images/item["file"]; pix=QPixmap(str(path)).scaled(42,70,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation)
-            row=QListWidgetItem(item["name"]); row.setIcon(pix); self.list.addItem(row)
+            row=QListWidgetItem(item["name"]); row.setIcon(QIcon(pix)); self.list.addItem(row)
         if self.store.items: self.list.setCurrentRow(0)
         else: self.preview.setText("Добавь первое фото")
     def import_images(self):
