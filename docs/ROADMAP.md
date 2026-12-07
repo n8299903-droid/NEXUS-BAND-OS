@@ -27,3 +27,14 @@
 - Verify whether third-party executable code can run on this hardware.
 - Require a tested recovery method before any firmware modification.
 - If app installation is unsupported, ship the companion app and supported customization tools instead.
+
+## Redmi Smart Band 2 firmware track (3.60.0i / device 2.1.78)
+- [x] Record owner-reported firmware/device versions.
+- [x] Add evidence-based research note: `firmware-research/REDMI-BAND-2-RESEARCH.md`.
+- [ ] Obtain valid sample watch-face packages for this exact model/region.
+- [ ] Build an offline watch-face package inspector before any packer.
+- [ ] Verify custom-face installation path and animation support.
+- [ ] Verify whether schedule/notification data can be synchronized to the band.
+- [ ] Establish exact-device stock recovery before considering firmware modification.
+
+**Important:** Redmi Band 2 watch-face format is reported by the community as different from formats handled by the EasyFace editor. No compatible replacement firmware, third-party app runtime, or USB flashing path is currently verified. Do not flash guessed images or send undocumented BLE writes.
