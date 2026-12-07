@@ -28,6 +28,18 @@ Implication: prioritize watch-face and supported data-sync feasibility. Treat ap
 ### 4. Cable assumptions
 The supplied magnetic charging cable is not confirmed as a USB data or firmware-programming interface. Do not short contacts, probe them with improvised wiring, or attempt DFU/bootloader entry based on another Xiaomi model.
 
+## Offline package inspector
+
+A read-only first-pass inspector is available at `firmware-research/inspect_watchface.py`. It reports the file hash, basic container signature, header bytes, printable strings and ZIP entry metadata. It does not decode proprietary formats or communicate with the band.
+
+Run on Windows with Python:
+
+```powershell
+py .\firmware-research\inspect_watchface.py .\samples\candidate-face.bin
+```
+
+Keep original samples unchanged and record their source and SHA-256. Do not upload personal identifiers or account/authentication captures.
+
 ## Development plan
 
 1. **Identify the exact device and official update package**
