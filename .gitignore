@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local captures and secrets
+*.pcap
+*.pcapng
+.env
+.env.*
+secrets/
+private/
