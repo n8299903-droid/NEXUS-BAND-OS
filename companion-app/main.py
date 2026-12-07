@@ -94,7 +94,9 @@ class BleConnectWorker(QThread):
         for service in self.client.services:
             services.append({"uuid": service.uuid, "description": service.description or "Служба BLE"})
         self.connected.emit(services)
-        await asyncio.to_thread(self._stop_event.wait)
+        # Keep the UI honest if the band or Windows drops the BLE link unexpectedly.
+        while self.client and self.client.is_connected and not self._stop_event.is_set():
+            await asyncio.sleep(0.5)
         if self.client and self.client.is_connected:
             await self.client.disconnect()
         self.disconnected.emit()
@@ -128,11 +130,26 @@ class AppsPage(QWidget):
         row=QHBoxLayout(); self.lesson_name=QLineEdit(); self.lesson_name.setPlaceholderText("Название урока"); self.lesson_time=QLineEdit(); self.lesson_time.setPlaceholderText("09:00–09:40")
         self.lesson_room=QLineEdit(); self.lesson_room.setPlaceholderText("Кабинет"); add=QPushButton("Добавить"); add.clicked.connect(self.add_lesson)
         row.addWidget(self.lesson_name); row.addWidget(self.lesson_time); row.addWidget(self.lesson_room); row.addWidget(add); l.addLayout(row)
-        self.lesson_list=QListWidget(); l.addWidget(self.lesson_list); self.refresh_lessons(); return w
+        self.lesson_list=QListWidget(); l.addWidget(self.lesson_list)
+        controls=QHBoxLayout()
+        remove=QPushButton("Удалить выбранный урок")
+        remove.clicked.connect(self.delete_lesson)
+        controls.addWidget(remove)
+        controls.addStretch()
+        l.addLayout(controls)
+        self.refresh_lessons(); return w
     def add_lesson(self):
         name=self.lesson_name.text().strip(); time=self.lesson_time.text().strip(); room=self.lesson_room.text().strip()
         if not name or not time: QMessageBox.information(self,"SchoolTime","Укажи название и время урока."); return
         self.lessons.append({"name":name,"time":time,"room":room}); self.save("lessons.json",self.lessons); self.lesson_name.clear(); self.lesson_time.clear(); self.lesson_room.clear(); self.refresh_lessons()
+    def delete_lesson(self):
+        row=self.lesson_list.currentRow()
+        if row < 0:
+            QMessageBox.information(self,"SchoolTime","Сначала выбери урок, который нужно удалить.")
+            return
+        del self.lessons[row]
+        self.save("lessons.json",self.lessons)
+        self.refresh_lessons()
     def refresh_lessons(self):
         if not hasattr(self,"lesson_list"): return
         self.lesson_list.clear()
