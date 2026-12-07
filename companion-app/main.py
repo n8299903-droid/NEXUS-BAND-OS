@@ -118,11 +118,32 @@ class BleScanWorker(QThread):
                         name = (getattr(advertisement, "local_name", None)
                                 or getattr(device, "name", None)
                                 or "Имя не передаётся (BLE)")
+                        manufacturer = getattr(advertisement, "manufacturer_data", {}) or {}
+                        service_data = getattr(advertisement, "service_data", {}) or {}
+                        service_uuids = list(getattr(advertisement, "service_uuids", []) or [])
+                        company_ids = [int(x) for x in manufacturer.keys()]
+                        has_xiaomi_company = 0x038F in company_ids
+                        has_mibeacon = any(str(x).lower().replace("-", "").startswith("fe95") or "0000fe95" in str(x).lower() for x in service_data.keys())
+                        name_lower = str(name).lower()
+                        exact_redmi_name = "redmi smart band 2" in name_lower
+                        if exact_redmi_name:
+                            identity = "REDMI SMART BAND 2 • имя совпало"
+                            confidence = "model-name"
+                        elif has_xiaomi_company or has_mibeacon:
+                            identity = "Возможное Xiaomi • модель не подтверждена"
+                            confidence = "xiaomi-advertisement"
+                        else:
+                            identity = "Не определено • это может быть любое BLE-устройство"
+                            confidence = "unknown"
                         rows.append({
                             "name": name,
                             "address": device.address,
                             "rssi": getattr(advertisement, "rssi", None),
-                            "services": list(getattr(advertisement, "service_uuids", []) or []),
+                            "services": service_uuids,
+                            "manufacturer_ids": company_ids,
+                            "service_data_uuids": [str(x) for x in service_data.keys()],
+                            "identity": identity,
+                            "confidence": confidence,
                         })
                     return rows
                 except TypeError:
@@ -132,6 +153,10 @@ class BleScanWorker(QThread):
                         "address": d.address,
                         "rssi": getattr(d, "rssi", None),
                         "services": [],
+                        "manufacturer_ids": [],
+                        "service_data_uuids": [],
+                        "identity": ("REDMI SMART BAND 2 • имя совпало" if "redmi smart band 2" in str(d.name or "").lower() else "Не определено • реклама без данных"),
+                        "confidence": ("model-name" if "redmi smart band 2" in str(d.name or "").lower() else "unknown"),
                     } for d in devices]
 
             self.found.emit(asyncio.run(scan()))
@@ -314,7 +339,7 @@ class DevicePage(QWidget):
         title = QLabel("Устройство")
         title.setObjectName("pageTitle")
         layout.addWidget(title)
-        subtitle = QLabel("Поиск Bluetooth LE устройств. Браслет может отображаться без имени или под системным именем, поэтому проверяй адрес и уровень сигнала.")
+        subtitle = QLabel("Ищем точное имя Redmi Smart Band 2. Также показываем Xiaomi-подобные BLE-сигналы отдельно, но они не считаются подтверждением модели.")
         subtitle.setObjectName("muted"); subtitle.setWordWrap(True)
         layout.addWidget(subtitle)
         self.status = QLabel("Состояние: не сканировали")
@@ -333,7 +358,7 @@ class DevicePage(QWidget):
         layout.addWidget(services_title)
         self.services = QListWidget(); self.services.setMaximumHeight(150)
         layout.addWidget(self.services)
-        note = QLabel("Не отвязывай браслет от Mi Fitness и не сбрасывай его ради теста. Подключение здесь пока только диагностическое, без записи данных.")
+        note = QLabel("Официальное имя браслета обычно выглядит как Redmi Smart Band 2 XXXX. Сигнал Xiaomi или неизвестное имя сами по себе не доказывают, что это твой браслет. Не отвязывай его от Mi Fitness и не выбирай неизвестные устройства наугад.")
         note.setObjectName("muted"); note.setWordWrap(True)
         layout.addWidget(note)
 
@@ -357,13 +382,29 @@ class DevicePage(QWidget):
         self.devices.clear()
         for device in rows:
             rssi = f' • {device["rssi"]} dBm' if device["rssi"] is not None else ""
-            label = f'{device["name"]}  |  {device["address"]}{rssi}'
-            item = QListWidgetItem(label)
+            label = f'{device["identity"]}\\n{device["name"]}  |  {device["address"]}{rssi}'
+            details = []
+            if device.get("manufacturer_ids"):
+                details.append("Производители: " + ", ".join(f"0x{x:04X}" for x in device["manufacturer_ids"]))
+            if device.get("service_data_uuids"):
+                details.append("Service data: " + ", ".join(device["service_data_uuids"]))
+            if device.get("services"):
+                details.append("Службы: " + ", ".join(device["services"]))
+            item = QListWidgetItem(label + (("\\n" + " • ".join(details)) if details else ""))
             item.setData(Qt.ItemDataRole.UserRole, device["address"])
+            item.setData(Qt.ItemDataRole.UserRole + 1, device)
+            if device["confidence"] == "model-name":
+                item.setForeground(Qt.GlobalColor.green)
+            elif device["confidence"] == "xiaomi-advertisement":
+                item.setForeground(Qt.GlobalColor.yellow)
             self.devices.addItem(item)
-        self.status.setText(f"Найдено BLE-устройств: {len(rows)}. Если Redmi не подписан своим именем, проверь устройства с неизвестным именем.")
+        exact = sum(1 for x in rows if x.get("confidence") == "model-name")
+        xiaomi = sum(1 for x in rows if x.get("confidence") == "xiaomi-advertisement")
+        self.status.setText(f"Найдено BLE-устройств: {len(rows)} • Redmi по имени: {exact} • возможные Xiaomi: {xiaomi}. Остальные не выдаются за браслет.")
         if not rows:
             self.status.setText("Ничего не найдено. Проверь Bluetooth Windows и держи браслет рядом.")
+        elif exact == 0:
+            self.status.setText(self.status.text() + " Если Redmi не появился, Windows пока не получает его рекламное имя. Не выбирай неизвестное устройство наугад.")
 
     def scan_failed(self, error):
         self.status.setText("Ошибка сканирования: " + error)
