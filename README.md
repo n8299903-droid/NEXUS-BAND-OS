@@ -29,6 +29,10 @@ Redmi Smart Band 2 is a fitness band, not an Android smartwatch. Its charging ca
 
 We will begin with read-only discovery and documented, reversible experiments. No firmware flashing, bootloader modification, or destructive commands until a verified recovery path exists for this exact device revision.
 
+## Current Redmi Smart Band 2 research
+
+Owner-reported versions: firmware `3.60.0i`, device `2.1.78`. Research findings and the staged plan are in [firmware-research/REDMI-BAND-2-RESEARCH.md](firmware-research/REDMI-BAND-2-RESEARCH.md). Community research indicates the Redmi Band 2 watch-face format differs from the formats supported by the EasyFace editor, so a generic Xiaomi watch-face file must not be assumed compatible. Custom firmware, on-band third-party apps, animated faces and live schedule sync remain unverified.
+
 ## Development principles
 
 1. Preserve the ability to return to the stock device experience.
