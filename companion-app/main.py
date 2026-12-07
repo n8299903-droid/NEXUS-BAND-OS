@@ -2,7 +2,7 @@ from __future__ import annotations
 import json, shutil, sys, uuid
 from pathlib import Path
 from PySide6.QtCore import Qt, QSize
-from PySide6.QtGui import QPixmap, QIcon, QFont
+from PySide6.QtGui import QPixmap, QIcon, QFont, QPainter, QColor
 from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout,
     QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
     QStackedWidget, QVBoxLayout, QWidget)
@@ -51,16 +51,43 @@ class Preview(QLabel):
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setStyleSheet("background:#101018;border:5px solid #493b68;border-radius:20px;color:#aaa")
         self.setText("Добавь первое фото")
-    def display(self, path, mode):
-        pix = QPixmap(str(path))
-        if pix.isNull():
+    def display(self, path, mode, position="Сверху", style="Тонкие", color="Белый"):
+        source = QPixmap(str(path))
+        if source.isNull():
             self.setText("Ошибка изображения")
             return
         aspect = Qt.AspectRatioMode.KeepAspectRatio if mode == "Вписать" else Qt.AspectRatioMode.KeepAspectRatioByExpanding
-        pix = pix.scaled(SIZE, aspect, Qt.TransformationMode.SmoothTransformation)
-        if mode == "Заполнить":
-            pix = pix.copy(max(0, (pix.width()-172)//2), max(0, (pix.height()-320)//2), min(172,pix.width()), min(320,pix.height()))
-        self.setPixmap(pix)
+        pix = source.scaled(SIZE, aspect, Qt.TransformationMode.SmoothTransformation)
+        canvas = QPixmap(SIZE)
+        canvas.fill(QColor("#101018"))
+        painter = QPainter(canvas)
+        x = (172-pix.width())//2 if mode == "Вписать" else 0
+        y = (320-pix.height())//2 if mode == "Вписать" else 0
+        painter.drawPixmap(x, y, pix)
+        ink = {"Белый":"#ffffff", "Чёрный":"#17131f", "Фиолетовый":"#c7a6ff"}.get(color, "#ffffff")
+        font = QFont("Segoe UI", 25 if style == "Крупные" else 21)
+        font.setBold(style == "Крупные")
+        painter.setFont(font)
+        painter.setPen(QColor(ink))
+        metrics = painter.fontMetrics()
+        time_text = "10:08"
+        date_text = "ПН, 07 ДЕК"
+        if position == "Сверху":
+            ty, dy = 52, 75
+        elif position == "По центру":
+            ty, dy = 166, 188
+        else:
+            ty, dy = 260, 282
+        painter.drawText((172-metrics.horizontalAdvance(time_text))//2, ty, time_text)
+        small = QFont("Segoe UI", 8)
+        painter.setFont(small)
+        painter.drawText((172-painter.fontMetrics().horizontalAdvance(date_text))//2, dy, date_text)
+        painter.end()
+        self.setPixmap(canvas)
+
+    def export_image(self, path):
+        if self.pixmap() and not self.pixmap().isNull():
+            self.pixmap().save(str(path), "PNG")
 
 class Window(QMainWindow):
     def __init__(self):
@@ -110,7 +137,14 @@ class Window(QMainWindow):
         box.addWidget(QLabel("ПРЕДПРОСМОТР • 172 × 320"))
         self.preview=Preview(); box.addWidget(self.preview)
         controls=QHBoxLayout(); self.mode=QComboBox(); self.mode.addItems(["Заполнить","Вписать"]); self.mode.currentTextChanged.connect(self.update_preview); controls.addWidget(self.mode)
-        delete=QPushButton("Удалить"); delete.clicked.connect(self.delete_selected); controls.addWidget(delete); box.addLayout(controls)
+        self.position=QComboBox(); self.position.addItems(["Сверху","По центру","Снизу"]); self.position.currentTextChanged.connect(self.update_preview); controls.addWidget(self.position)
+        self.style=QComboBox(); self.style.addItems(["Тонкие","Крупные"]); self.style.currentTextChanged.connect(self.update_preview); controls.addWidget(self.style)
+        self.color=QComboBox(); self.color.addItems(["Белый","Чёрный","Фиолетовый"]); self.color.currentTextChanged.connect(self.update_preview); controls.addWidget(self.color)
+        box.addLayout(controls)
+        actions=QHBoxLayout()
+        export=QPushButton("Экспорт PNG"); export.clicked.connect(self.export_watchface); actions.addWidget(export)
+        delete=QPushButton("Удалить фото"); delete.clicked.connect(self.delete_selected); actions.addWidget(delete)
+        box.addLayout(actions)
         note=QLabel("Предпросмотр не отправляет файл на браслет."); note.setObjectName("muted"); box.addWidget(note)
         row.addWidget(panel); layout.addLayout(row,1); return page
     def info_page(self, title, body):
@@ -130,8 +164,19 @@ class Window(QMainWindow):
         if count: self.refresh()
         elif paths: QMessageBox.warning(self,"Импорт","Не удалось импортировать файлы.")
     def select(self,i):
-        if 0<=i<len(self.store.items): self.preview.display(self.store.images/self.store.items[i]["file"],self.mode.currentText())
+        if 0<=i<len(self.store.items):
+            self.preview.display(self.store.images/self.store.items[i]["file"], self.mode.currentText(),
+                                 self.position.currentText(), self.style.currentText(), self.color.currentText())
     def update_preview(self): self.select(self.list.currentRow())
+    def export_watchface(self):
+        if not self.preview.pixmap() or self.preview.pixmap().isNull():
+            QMessageBox.information(self, "Экспорт", "Сначала выбери фотографию.")
+            return
+        path,_=QFileDialog.getSaveFileName(self, "Сохранить циферблат", "nexus-watchface.png", "PNG (*.png)")
+        if path:
+            if not path.lower().endswith(".png"): path += ".png"
+            self.preview.export_image(path)
+            QMessageBox.information(self, "Экспорт", "PNG сохранён в разрешении 172 × 320. Это готовое изображение для дальнейшей проверки совместимости, но не прошивка браслета.")
     def delete_selected(self):
         i=self.list.currentRow()
         if 0<=i<len(self.store.items) and QMessageBox.question(self,"Удалить","Удалить выбранные обои?")==QMessageBox.StandardButton.Yes:
