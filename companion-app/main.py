@@ -1,329 +1,407 @@
 from __future__ import annotations
-import ast, asyncio, json, shutil, sys, uuid, threading
+
+import asyncio
+import json
+import shutil
+import sys
+import threading
+import uuid
 from pathlib import Path
-from datetime import datetime
-from PySide6.QtCore import Qt, QSize, QThread, Signal, QTimer
+
+from PySide6.QtCore import Qt, QSize, QThread, Signal
 from PySide6.QtGui import QPixmap, QIcon, QFont, QPainter, QColor
-from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout,
-    QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
-    QStackedWidget, QVBoxLayout, QWidget, QLineEdit, QTextEdit, QCheckBox, QGridLayout,
-    QInputDialog, QFormLayout)
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
+    QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
+    QStackedWidget, QVBoxLayout, QWidget
+)
 
-SIZE = QSize(172, 320)
-FORMATS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+DISPLAY_SIZE = QSize(172, 320)
+IMAGE_FORMATS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 
-def data_dir():
-    p = (Path.home() / "AppData/Local/NexusBandOS") if sys.platform == "win32" else (Path.home() / ".nexus-band-os")
-    for folder in ("wallpapers", "data"): (p / folder).mkdir(parents=True, exist_ok=True)
-    return p
 
-class Store:
+def app_data_dir() -> Path:
+    base = (Path.home() / "AppData/Local/NexusBandOS") if sys.platform == "win32" else (Path.home() / ".nexus-band-os")
+    (base / "wallpapers").mkdir(parents=True, exist_ok=True)
+    return base
+
+
+class WallpaperStore:
     def __init__(self):
-        self.root=data_dir(); self.images=self.root/"wallpapers"; self.index=self.root/"library.json"; self.items=[]; self.load()
+        self.root = app_data_dir()
+        self.folder = self.root / "wallpapers"
+        self.index = self.root / "wallpapers.json"
+        self.items = []
+        self.load()
+
     def load(self):
         try:
-            rows=json.loads(self.index.read_text(encoding="utf-8")); self.items=[x for x in rows if (self.images/x["file"]).is_file()]
-        except (OSError,ValueError,KeyError,TypeError): self.items=[]
-    def save(self): self.index.write_text(json.dumps(self.items,ensure_ascii=False,indent=2),encoding="utf-8")
-    def add(self,source):
-        src=Path(source)
-        if not src.is_file() or src.suffix.lower() not in FORMATS: return False
-        name=uuid.uuid4().hex+src.suffix.lower(); shutil.copy2(src,self.images/name)
-        self.items.append({"file":name,"name":src.stem}); self.save(); return True
-    def remove(self,i):
-        item=self.items.pop(i); (self.images/item["file"]).unlink(missing_ok=True); self.save()
+            data = json.loads(self.index.read_text(encoding="utf-8"))
+            self.items = [x for x in data if (self.folder / x["file"]).is_file()]
+        except (OSError, ValueError, TypeError, KeyError):
+            self.items = []
 
-class Preview(QLabel):
+    def save(self):
+        self.index.write_text(json.dumps(self.items, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def add(self, source: str) -> bool:
+        src = Path(source)
+        if not src.is_file() or src.suffix.lower() not in IMAGE_FORMATS:
+            return False
+        filename = uuid.uuid4().hex + src.suffix.lower()
+        shutil.copy2(src, self.folder / filename)
+        self.items.append({"file": filename, "name": src.stem})
+        self.save()
+        return True
+
+    def remove(self, index: int):
+        item = self.items.pop(index)
+        (self.folder / item["file"]).unlink(missing_ok=True)
+        self.save()
+
+
+class WatchPreview(QLabel):
     def __init__(self):
-        super().__init__(); self.setFixedSize(SIZE); self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setStyleSheet("background:#101018;border:5px solid #493b68;border-radius:20px;color:#aaa"); self.setText("Добавь первое фото")
-    def display(self,path,mode,position="Сверху",style="Тонкие",color="Белый"):
-        source=QPixmap(str(path))
-        if source.isNull(): self.setText("Ошибка изображения"); return
-        aspect=Qt.AspectRatioMode.KeepAspectRatio if mode=="Вписать" else Qt.AspectRatioMode.KeepAspectRatioByExpanding
-        pix=source.scaled(SIZE,aspect,Qt.TransformationMode.SmoothTransformation); canvas=QPixmap(SIZE); canvas.fill(QColor("#101018"))
-        painter=QPainter(canvas); x=(172-pix.width())//2 if mode=="Вписать" else 0; y=(320-pix.height())//2 if mode=="Вписать" else 0
-        painter.drawPixmap(x,y,pix); ink={"Белый":"#fff","Чёрный":"#17131f","Фиолетовый":"#c7a6ff"}.get(color,"#fff")
-        font=QFont("Segoe UI",25 if style=="Крупные" else 21); font.setBold(style=="Крупные"); painter.setFont(font); painter.setPen(QColor(ink))
-        tm=painter.fontMetrics(); ty,dy={"Сверху":(52,75),"По центру":(166,188),"Снизу":(260,282)}.get(position,(52,75))
-        painter.drawText((172-tm.horizontalAdvance("10:08"))//2,ty,"10:08"); painter.setFont(QFont("Segoe UI",8))
-        painter.drawText((172-painter.fontMetrics().horizontalAdvance("ПН, 07 ДЕК"))//2,dy,"ПН, 07 ДЕК"); painter.end(); self.setPixmap(canvas)
-    def export_image(self,path):
-        if self.pixmap() and not self.pixmap().isNull(): self.pixmap().save(str(path),"PNG")
+        super().__init__()
+        self.setFixedSize(DISPLAY_SIZE)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setStyleSheet("background:#0b0b13;border:1px solid #554078;border-radius:24px;color:#aaa")
+        self.setText("Выбери изображение")
+
+    def render_face(self, path: Path, fit: str, position: str, color: str, size: str):
+        source = QPixmap(str(path))
+        if source.isNull():
+            self.setText("Не удалось открыть фото")
+            return
+        mode = Qt.AspectRatioMode.KeepAspectRatio if fit == "Вписать" else Qt.AspectRatioMode.KeepAspectRatioByExpanding
+        pix = source.scaled(DISPLAY_SIZE, mode, Qt.TransformationMode.SmoothTransformation)
+        canvas = QPixmap(DISPLAY_SIZE)
+        canvas.fill(QColor("#101018"))
+        painter = QPainter(canvas)
+        x = (172 - pix.width()) // 2 if fit == "Вписать" else 0
+        y = (320 - pix.height()) // 2 if fit == "Вписать" else 0
+        painter.drawPixmap(x, y, pix)
+        ink = {"Белый": "#ffffff", "Чёрный": "#17131f", "Лавандовый": "#d4b8ff"}.get(color, "#ffffff")
+        font = QFont("Segoe UI", 25 if size == "Крупные" else 21)
+        font.setBold(size == "Крупные")
+        painter.setFont(font)
+        painter.setPen(QColor(ink))
+        metrics = painter.fontMetrics()
+        top, date_y = {"Сверху": (52, 75), "По центру": (166, 188), "Снизу": (260, 282)}[position]
+        painter.drawText((172 - metrics.horizontalAdvance("10:08")) // 2, top, "10:08")
+        painter.setFont(QFont("Segoe UI", 8))
+        painter.drawText((172 - painter.fontMetrics().horizontalAdvance("ПН, 07 ДЕК")) // 2, date_y, "ПН, 07 ДЕК")
+        painter.end()
+        self.setPixmap(canvas)
+
+    def save_png(self, path: str):
+        if self.pixmap() and not self.pixmap().isNull():
+            self.pixmap().save(path, "PNG")
+
 
 class BleScanWorker(QThread):
-    found=Signal(list); failed=Signal(str)
+    found = Signal(list)
+    failed = Signal(str)
+
     def run(self):
         try:
             from bleak import BleakScanner
-            devices=asyncio.run(BleakScanner.discover(timeout=9.0))
-            rows=[]
-            for d in devices:
-                name=d.name or getattr(d,"local_name",None) or "Неизвестное устройство"
-                rows.append({"name":name,"address":d.address,"rssi":getattr(d,"rssi",None)})
-            self.found.emit(rows)
-        except Exception as e: self.failed.emit(str(e))
+
+            async def scan():
+                # Return advertisements as well as devices: many BLE peripherals
+                # publish their local name only in the advertisement payload.
+                try:
+                    result = await BleakScanner.discover(timeout=12.0, return_adv=True)
+                    entries = result.values() if isinstance(result, dict) else []
+                    rows = []
+                    for device, advertisement in entries:
+                        name = (getattr(advertisement, "local_name", None)
+                                or getattr(device, "name", None)
+                                or "Имя не передаётся (BLE)")
+                        rows.append({
+                            "name": name,
+                            "address": device.address,
+                            "rssi": getattr(advertisement, "rssi", None),
+                            "services": list(getattr(advertisement, "service_uuids", []) or []),
+                        })
+                    return rows
+                except TypeError:
+                    devices = await BleakScanner.discover(timeout=12.0)
+                    return [{
+                        "name": d.name or "Имя не передаётся (BLE)",
+                        "address": d.address,
+                        "rssi": getattr(d, "rssi", None),
+                        "services": [],
+                    } for d in devices]
+
+            self.found.emit(asyncio.run(scan()))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
 
 class BleConnectWorker(QThread):
     connected = Signal(list)
     failed = Signal(str)
     disconnected = Signal()
 
-    def __init__(self, address):
+    def __init__(self, address: str):
         super().__init__()
         self.address = address
-        self._stop_event = threading.Event()
+        self.stop_event = threading.Event()
         self.client = None
 
     def stop(self):
-        self._stop_event.set()
+        self.stop_event.set()
 
     def run(self):
         try:
-            asyncio.run(self._session())
-        except Exception as e:
-            self.failed.emit(str(e))
+            asyncio.run(self.session())
+        except Exception as exc:
+            self.failed.emit(str(exc))
 
-    async def _session(self):
+    async def session(self):
         from bleak import BleakClient
-        self.client = BleakClient(self.address, timeout=20.0)
+        self.client = BleakClient(self.address, timeout=20)
         await self.client.connect()
         if not self.client.is_connected:
-            raise RuntimeError("Устройство не подтвердило BLE-подключение.")
-        services = []
-        for service in self.client.services:
-            services.append({"uuid": service.uuid, "description": service.description or "Служба BLE"})
+            raise RuntimeError("Устройство не подтвердило подключение.")
+        services = [{"uuid": s.uuid, "description": s.description or "Служба BLE"} for s in self.client.services]
         self.connected.emit(services)
-        # Keep the UI honest if the band or Windows drops the BLE link unexpectedly.
-        while self.client and self.client.is_connected and not self._stop_event.is_set():
+        while self.client.is_connected and not self.stop_event.is_set():
             await asyncio.sleep(0.5)
-        if self.client and self.client.is_connected:
+        if self.client.is_connected:
             await self.client.disconnect()
         self.disconnected.emit()
 
 
-class AppsPage(QWidget):
-    def __init__(self,root):
-        super().__init__(); self.root=root; self.data=root/"data"; self.data.mkdir(exist_ok=True)
-        self.tasks=[]; self.lessons=[]; self.load_data()
-        self.pages=QStackedWidget(); outer=QVBoxLayout(self)
-        self.menu=QWidget(); m=QVBoxLayout(self.menu)
-        title=QLabel("Мини-приложения"); title.setFont(QFont("Segoe UI",22,QFont.Weight.Bold)); m.addWidget(title)
-        desc=QLabel("Рабочие инструменты внутри NEXUS BAND OS на компьютере. Перенос на браслет пока отдельно исследуется."); desc.setObjectName("muted"); desc.setWordWrap(True); m.addWidget(desc)
-        grid=QGridLayout(); m.addLayout(grid)
-        for i,(name,sub) in enumerate([("SchoolTime","Расписание уроков"),("Tasks","Список задач"),("Calculator","Калькулятор"),("Timer","Таймер и секундомер"),("Notes","Заметки")]):
-            b=QPushButton(name+"\n"+sub); b.setMinimumHeight(78); b.clicked.connect(lambda checked=False,n=name:self.open_app(n)); grid.addWidget(b,i//2,i%2)
-        m.addStretch(); self.pages.addWidget(self.menu)
-        self.school=self.make_school(); self.tasks_page=self.make_tasks(); self.calc=self.make_calc(); self.timer=self.make_timer(); self.notes=self.make_notes()
-        for p in (self.school,self.tasks_page,self.calc,self.timer,self.notes): self.pages.addWidget(p)
-        outer.addWidget(self.pages)
-    def load_data(self):
-        try: self.tasks=json.loads((self.data/"tasks.json").read_text(encoding="utf-8"))
-        except Exception: self.tasks=[]
-        try: self.lessons=json.loads((self.data/"lessons.json").read_text(encoding="utf-8"))
-        except Exception: self.lessons=[]
-    def save(self,name,items): (self.data/name).write_text(json.dumps(items,ensure_ascii=False,indent=2),encoding="utf-8")
-    def back_button(self,layout):
-        b=QPushButton("← Назад к приложениям"); b.clicked.connect(lambda:self.pages.setCurrentIndex(0)); layout.addWidget(b)
-    def make_school(self):
-        w=QWidget(); l=QVBoxLayout(w); self.back_button(l); h=QLabel("SchoolTime"); h.setFont(QFont("Segoe UI",20,QFont.Weight.Bold)); l.addWidget(h)
-        row=QHBoxLayout(); self.lesson_name=QLineEdit(); self.lesson_name.setPlaceholderText("Название урока"); self.lesson_time=QLineEdit(); self.lesson_time.setPlaceholderText("09:00–09:40")
-        self.lesson_room=QLineEdit(); self.lesson_room.setPlaceholderText("Кабинет"); add=QPushButton("Добавить"); add.clicked.connect(self.add_lesson)
-        row.addWidget(self.lesson_name); row.addWidget(self.lesson_time); row.addWidget(self.lesson_room); row.addWidget(add); l.addLayout(row)
-        self.lesson_list=QListWidget(); l.addWidget(self.lesson_list)
-        controls=QHBoxLayout()
-        remove=QPushButton("Удалить выбранный урок")
-        remove.clicked.connect(self.delete_lesson)
-        controls.addWidget(remove)
-        controls.addStretch()
-        l.addLayout(controls)
-        self.refresh_lessons(); return w
-    def add_lesson(self):
-        name=self.lesson_name.text().strip(); time=self.lesson_time.text().strip(); room=self.lesson_room.text().strip()
-        if not name or not time: QMessageBox.information(self,"SchoolTime","Укажи название и время урока."); return
-        self.lessons.append({"name":name,"time":time,"room":room}); self.save("lessons.json",self.lessons); self.lesson_name.clear(); self.lesson_time.clear(); self.lesson_room.clear(); self.refresh_lessons()
-    def delete_lesson(self):
-        row=self.lesson_list.currentRow()
-        if row < 0:
-            QMessageBox.information(self,"SchoolTime","Сначала выбери урок, который нужно удалить.")
+class FirmwarePage(QWidget):
+    def __init__(self, store: WallpaperStore):
+        super().__init__()
+        self.store = store
+        self.selected_path = None
+        outer = QVBoxLayout(self)
+        heading = QLabel("Циферблаты и прошивка")
+        heading.setObjectName("pageTitle")
+        outer.addWidget(heading)
+        subtitle = QLabel("Создай оформление под экран 172 × 320. Совместимость с установкой на браслет пока проверяется.")
+        subtitle.setObjectName("muted")
+        subtitle.setWordWrap(True)
+        outer.addWidget(subtitle)
+
+        body = QHBoxLayout()
+        self.gallery = QListWidget()
+        self.gallery.setMinimumWidth(235)
+        self.gallery.setIconSize(QSize(42, 72))
+        self.gallery.currentRowChanged.connect(self.select_wallpaper)
+        body.addWidget(self.gallery, 1)
+
+        panel = QFrame()
+        panel.setObjectName("panel")
+        controls = QVBoxLayout(panel)
+        label = QLabel("ПРЕДПРОСМОТР  •  172 × 320")
+        label.setObjectName("eyebrow")
+        controls.addWidget(label, alignment=Qt.AlignmentFlag.AlignHCenter)
+        self.preview = WatchPreview()
+        controls.addWidget(self.preview, alignment=Qt.AlignmentFlag.AlignHCenter)
+
+        settings = QHBoxLayout()
+        self.fit = QComboBox(); self.fit.addItems(["Заполнить", "Вписать"])
+        self.clock_position = QComboBox(); self.clock_position.addItems(["Сверху", "По центру", "Снизу"])
+        self.clock_color = QComboBox(); self.clock_color.addItems(["Белый", "Чёрный", "Лавандовый"])
+        self.clock_size = QComboBox(); self.clock_size.addItems(["Тонкие", "Крупные"])
+        for control in (self.fit, self.clock_position, self.clock_color, self.clock_size):
+            control.currentTextChanged.connect(self.refresh_preview)
+            settings.addWidget(control)
+        controls.addLayout(settings)
+
+        actions = QHBoxLayout()
+        add = QPushButton("＋ Добавить фото"); add.setObjectName("primary"); add.clicked.connect(self.import_images)
+        export = QPushButton("Экспорт PNG"); export.clicked.connect(self.export_face)
+        delete = QPushButton("Удалить"); delete.clicked.connect(self.delete_selected)
+        actions.addWidget(add); actions.addWidget(export); actions.addWidget(delete)
+        controls.addLayout(actions)
+        self.install_status = QLabel("Установка на Redmi пока недоступна: формат и безопасный способ передачи не подтверждены.")
+        self.install_status.setObjectName("notice")
+        self.install_status.setWordWrap(True)
+        controls.addWidget(self.install_status)
+        body.addWidget(panel, 2)
+        outer.addLayout(body, 1)
+        self.refresh_gallery()
+
+    def refresh_gallery(self):
+        self.gallery.clear()
+        for item in self.store.items:
+            path = self.store.folder / item["file"]
+            thumb = QPixmap(str(path)).scaled(42, 72, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            self.gallery.addItem(QListWidgetItem(QIcon(thumb), item["name"]))
+        if self.store.items:
+            self.gallery.setCurrentRow(0)
+        else:
+            self.selected_path = None
+            self.preview.setText("Добавь фото слева")
+
+    def import_images(self):
+        paths, _ = QFileDialog.getOpenFileNames(self, "Выбери изображения", "", "Изображения (*.png *.jpg *.jpeg *.webp *.bmp)")
+        added = sum(1 for path in paths if self.store.add(path))
+        if added:
+            self.refresh_gallery()
+        elif paths:
+            QMessageBox.warning(self, "Импорт", "Не удалось добавить выбранные изображения.")
+
+    def select_wallpaper(self, index: int):
+        if 0 <= index < len(self.store.items):
+            self.selected_path = self.store.folder / self.store.items[index]["file"]
+            self.refresh_preview()
+
+    def refresh_preview(self):
+        if self.selected_path:
+            self.preview.render_face(self.selected_path, self.fit.currentText(), self.clock_position.currentText(), self.clock_color.currentText(), self.clock_size.currentText())
+
+    def export_face(self):
+        if not self.preview.pixmap() or self.preview.pixmap().isNull():
+            QMessageBox.information(self, "Экспорт", "Сначала выбери фото.")
             return
-        del self.lessons[row]
-        self.save("lessons.json",self.lessons)
-        self.refresh_lessons()
-    def refresh_lessons(self):
-        if not hasattr(self,"lesson_list"): return
-        self.lesson_list.clear()
-        for x in self.lessons: self.lesson_list.addItem(x["time"]+"  •  "+x["name"]+(("  •  "+x["room"]) if x["room"] else ""))
-    def make_tasks(self):
-        w=QWidget(); l=QVBoxLayout(w); self.back_button(l); h=QLabel("Tasks"); h.setFont(QFont("Segoe UI",20,QFont.Weight.Bold)); l.addWidget(h)
-        row=QHBoxLayout(); self.task_input=QLineEdit(); self.task_input.setPlaceholderText("Новая задача"); b=QPushButton("Добавить"); b.clicked.connect(self.add_task); row.addWidget(self.task_input); row.addWidget(b); l.addLayout(row)
-        self.task_list=QListWidget(); l.addWidget(self.task_list); self.refresh_tasks(); done=QPushButton("Удалить выбранную задачу"); done.clicked.connect(self.remove_task); l.addWidget(done); return w
-    def add_task(self):
-        t=self.task_input.text().strip()
-        if t: self.tasks.append({"text":t,"done":False}); self.save("tasks.json",self.tasks); self.task_input.clear(); self.refresh_tasks()
-    def refresh_tasks(self):
-        if not hasattr(self,"task_list"): return
-        self.task_list.clear()
-        for x in self.tasks: self.task_list.addItem(("☑ " if x["done"] else "□ ")+x["text"])
-    def remove_task(self):
-        i=self.task_list.currentRow()
-        if 0<=i<len(self.tasks): self.tasks.pop(i); self.save("tasks.json",self.tasks); self.refresh_tasks()
-    def make_calc(self):
-        w=QWidget(); l=QVBoxLayout(w); self.back_button(l); h=QLabel("Calculator"); h.setFont(QFont("Segoe UI",20,QFont.Weight.Bold)); l.addWidget(h)
-        self.calc_input=QLineEdit(); self.calc_input.setPlaceholderText("Например: (12 + 8) * 3"); l.addWidget(self.calc_input)
-        b=QPushButton("Вычислить"); b.clicked.connect(self.calculate); l.addWidget(b); self.calc_result=QLabel("Результат появится здесь"); self.calc_result.setFont(QFont("Segoe UI",18,QFont.Weight.Bold)); l.addWidget(self.calc_result); l.addStretch(); return w
-    def calculate(self):
-        try:
-            node=ast.parse(self.calc_input.text(),mode="eval")
-            def ev(n):
-                if isinstance(n,ast.Expression): return ev(n.body)
-                if isinstance(n,ast.Constant) and isinstance(n.value,(int,float)): return n.value
-                if isinstance(n,ast.BinOp) and type(n.op) in (ast.Add,ast.Sub,ast.Mult,ast.Div,ast.Pow,ast.Mod): return {ast.Add:lambda:ev(n.left)+ev(n.right),ast.Sub:lambda:ev(n.left)-ev(n.right),ast.Mult:lambda:ev(n.left)*ev(n.right),ast.Div:lambda:ev(n.left)/ev(n.right),ast.Pow:lambda:ev(n.left)**ev(n.right),ast.Mod:lambda:ev(n.left)%ev(n.right)}[type(n.op)]()
-                if isinstance(n,ast.UnaryOp) and type(n.op) in (ast.UAdd,ast.USub): return ev(n.operand)*(1 if isinstance(n.op,ast.UAdd) else -1)
-                raise ValueError("Недопустимое выражение")
-            result=ev(node)
-            if abs(result)>1e100: raise ValueError("Слишком большое число")
-            self.calc_result.setText("= "+str(result))
-        except Exception: self.calc_result.setText("Проверь выражение")
-    def make_timer(self):
-        w=QWidget(); l=QVBoxLayout(w); self.back_button(l); h=QLabel("Timer / Stopwatch"); h.setFont(QFont("Segoe UI",20,QFont.Weight.Bold)); l.addWidget(h)
-        self.timer_label=QLabel("00:00:00"); self.timer_label.setAlignment(Qt.AlignmentFlag.AlignCenter); self.timer_label.setFont(QFont("Segoe UI",34,QFont.Weight.Bold)); l.addWidget(self.timer_label)
-        row=QHBoxLayout(); start=QPushButton("Старт"); start.clicked.connect(self.start_timer); stop=QPushButton("Стоп"); stop.clicked.connect(self.stop_timer); reset=QPushButton("Сброс"); reset.clicked.connect(self.reset_timer)
-        for b in (start,stop,reset): row.addWidget(b)
-        l.addLayout(row); self.elapsed=0; self.timer_clock=QTimer(self); self.timer_clock.setInterval(1000); self.timer_clock.timeout.connect(self.tick); l.addStretch(); return w
-    def start_timer(self): self.timer_clock.start()
-    def stop_timer(self): self.timer_clock.stop()
-    def reset_timer(self): self.timer_clock.stop(); self.elapsed=0; self.update_timer()
-    def tick(self): self.elapsed+=1; self.update_timer()
-    def update_timer(self):
-        h=self.elapsed//3600; m=(self.elapsed%3600)//60; s=self.elapsed%60; self.timer_label.setText(f"{h:02d}:{m:02d}:{s:02d}")
-    def make_notes(self):
-        w=QWidget(); l=QVBoxLayout(w); self.back_button(l); h=QLabel("Notes"); h.setFont(QFont("Segoe UI",20,QFont.Weight.Bold)); l.addWidget(h)
-        self.note_edit=QTextEdit(); self.note_edit.setPlaceholderText("Твои заметки..."); l.addWidget(self.note_edit)
-        path=self.data/"notes.txt"
-        try: self.note_edit.setPlainText(path.read_text(encoding="utf-8"))
-        except OSError: pass
-        b=QPushButton("Сохранить заметки"); b.clicked.connect(lambda:path.write_text(self.note_edit.toPlainText(),encoding="utf-8")); l.addWidget(b); return w
-    def open_app(self,name):
-        self.pages.setCurrentWidget({"SchoolTime":self.school,"Tasks":self.tasks_page,"Calculator":self.calc,"Timer":self.timer,"Notes":self.notes}[name])
+        path, _ = QFileDialog.getSaveFileName(self, "Сохранить изображение циферблата", "nexus-watchface.png", "PNG (*.png)")
+        if path:
+            if not path.lower().endswith(".png"):
+                path += ".png"
+            self.preview.save_png(path)
+            QMessageBox.information(self, "Готово", "PNG сохранён в размере 172 × 320. Это готовое изображение, но ещё не устанавливаемый пакет циферблата.")
+
+    def delete_selected(self):
+        index = self.gallery.currentRow()
+        if 0 <= index < len(self.store.items):
+            self.store.remove(index)
+            self.refresh_gallery()
+
+
+class AppsPage(QWidget):
+    def __init__(self):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        title = QLabel("Приложения")
+        title.setObjectName("pageTitle")
+        layout.addWidget(title)
+        intro = QLabel("Раздел для функций, которые поддерживает именно Redmi Smart Band 2. Android APK на этот браслет установить нельзя.")
+        intro.setObjectName("muted")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        for name, state, detail in [
+            ("Синхронизация расписания", "Исследуется", "Нужен подтверждённый протокол передачи данных."),
+            ("Сторонние мини-приложения", "Не подтверждено", "У браслета нет подтверждённой среды для установки APK."),
+            ("Анимации и дополнительные циферблаты", "Исследуется", "Сначала нужно разобрать родной формат циферблатов."),
+        ]:
+            card = QFrame(); card.setObjectName("panel")
+            row = QHBoxLayout(card)
+            info = QVBoxLayout()
+            h = QLabel(name); h.setObjectName("cardTitle")
+            d = QLabel(detail); d.setObjectName("muted"); d.setWordWrap(True)
+            info.addWidget(h); info.addWidget(d)
+            status = QLabel(state); status.setObjectName("statusPill")
+            row.addLayout(info, 1); row.addWidget(status)
+            layout.addWidget(card)
+        layout.addStretch()
+
 
 class DevicePage(QWidget):
     def __init__(self):
         super().__init__()
-        self.worker = None
+        self.scan_worker = None
+        self.connect_worker = None
         self.selected_address = None
         self.connected = False
-        l = QVBoxLayout(self)
-        h = QLabel("Устройство")
-        h.setFont(QFont("Segoe UI", 22, QFont.Weight.Bold))
-        l.addWidget(h)
-        intro = QLabel("Найди браслет через Bluetooth Low Energy (BLE), выбери его и попробуй подключиться. Кабель нужен только для зарядки.")
-        intro.setWordWrap(True)
-        l.addWidget(intro)
-        self.status = QLabel("Состояние: поиск ещё не запускался")
-        self.status.setObjectName("muted")
-        l.addWidget(self.status)
+        layout = QVBoxLayout(self)
+        title = QLabel("Устройство")
+        title.setObjectName("pageTitle")
+        layout.addWidget(title)
+        subtitle = QLabel("Поиск Bluetooth LE устройств. Браслет может отображаться без имени или под системным именем, поэтому проверяй адрес и уровень сигнала.")
+        subtitle.setObjectName("muted"); subtitle.setWordWrap(True)
+        layout.addWidget(subtitle)
+        self.status = QLabel("Состояние: не сканировали")
+        self.status.setObjectName("notice")
+        layout.addWidget(self.status)
         self.devices = QListWidget()
-        self.devices.currentItemChanged.connect(self.device_selected)
-        l.addWidget(self.devices)
-        row = QHBoxLayout()
-        self.scan = QPushButton("Найти BLE-устройства")
-        self.scan.setObjectName("primary")
-        self.scan.clicked.connect(self.start_scan)
-        row.addWidget(self.scan)
-        self.connect_button = QPushButton("Подключиться")
-        self.connect_button.setEnabled(False)
-        self.connect_button.clicked.connect(self.toggle_connection)
-        row.addWidget(self.connect_button)
-        self.clear = QPushButton("Очистить список")
-        self.clear.clicked.connect(self.clear_devices)
-        row.addWidget(self.clear)
-        l.addLayout(row)
-        l.addWidget(QLabel("Обнаруженные службы BLE (только просмотр):"))
-        self.services = QListWidget()
-        self.services.setMaximumHeight(150)
-        l.addWidget(self.services)
-        note = QLabel("Если браслет уже связан с Mi Fitness, приложение на телефоне может удерживать соединение. Не отвязывай и не сбрасывай браслет специально. Успешное подключение ещё не означает, что известен протокол загрузки циферблатов.")
-        note.setWordWrap(True)
-        note.setObjectName("muted")
-        l.addWidget(note)
-        l.addStretch()
+        self.devices.currentItemChanged.connect(self.on_selected)
+        layout.addWidget(self.devices, 1)
+        buttons = QHBoxLayout()
+        self.scan_button = QPushButton("Искать устройства"); self.scan_button.setObjectName("primary"); self.scan_button.clicked.connect(self.scan)
+        self.connect_button = QPushButton("Подключиться"); self.connect_button.setEnabled(False); self.connect_button.clicked.connect(self.toggle_connection)
+        buttons.addWidget(self.scan_button); buttons.addWidget(self.connect_button)
+        layout.addLayout(buttons)
+        services_title = QLabel("Службы устройства")
+        services_title.setObjectName("cardTitle")
+        layout.addWidget(services_title)
+        self.services = QListWidget(); self.services.setMaximumHeight(150)
+        layout.addWidget(self.services)
+        note = QLabel("Не отвязывай браслет от Mi Fitness и не сбрасывай его ради теста. Подключение здесь пока только диагностическое, без записи данных.")
+        note.setObjectName("muted"); note.setWordWrap(True)
+        layout.addWidget(note)
 
-    def clear_devices(self):
-        if self.connected:
-            QMessageBox.information(self, "BLE", "Сначала отключи текущее устройство.")
+    def scan(self):
+        if self.scan_worker and self.scan_worker.isRunning():
             return
-        self.devices.clear()
-        self.services.clear()
-        self.selected_address = None
+        if self.connected:
+            QMessageBox.information(self, "Bluetooth", "Сначала отключи устройство.")
+            return
+        self.devices.clear(); self.services.clear(); self.selected_address = None
         self.connect_button.setEnabled(False)
+        self.status.setText("Сканирование BLE в течение 12 секунд…")
+        self.scan_button.setEnabled(False)
+        self.scan_worker = BleScanWorker()
+        self.scan_worker.found.connect(self.scan_complete)
+        self.scan_worker.failed.connect(self.scan_failed)
+        self.scan_worker.finished.connect(lambda: self.scan_button.setEnabled(True))
+        self.scan_worker.start()
 
-    def device_selected(self, current, previous):
+    def scan_complete(self, rows):
+        self.devices.clear()
+        for device in rows:
+            rssi = f' • {device["rssi"]} dBm' if device["rssi"] is not None else ""
+            label = f'{device["name"]}  |  {device["address"]}{rssi}'
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, device["address"])
+            self.devices.addItem(item)
+        self.status.setText(f"Найдено BLE-устройств: {len(rows)}. Если Redmi не подписан своим именем, проверь устройства с неизвестным именем.")
+        if not rows:
+            self.status.setText("Ничего не найдено. Проверь Bluetooth Windows и держи браслет рядом.")
+
+    def scan_failed(self, error):
+        self.status.setText("Ошибка сканирования: " + error)
+
+    def on_selected(self, current, previous):
         self.selected_address = current.data(Qt.ItemDataRole.UserRole) if current else None
         self.connect_button.setEnabled(bool(self.selected_address) or self.connected)
-        if self.selected_address and not self.connected:
-            self.status.setText("Выбрано устройство. Нажми «Подключиться» для проверки связи.")
-
-    def start_scan(self):
-        if self.worker and self.worker.isRunning():
-            return
-        if self.connected:
-            QMessageBox.information(self, "BLE", "Сначала отключи текущее устройство.")
-            return
-        self.devices.clear()
-        self.services.clear()
-        self.selected_address = None
-        self.connect_button.setEnabled(False)
-        self.status.setText("Сканирование 9 секунд…")
-        self.scan.setEnabled(False)
-        self.worker = BleScanWorker()
-        self.worker.found.connect(self.scan_done)
-        self.worker.failed.connect(self.scan_failed)
-        self.worker.finished.connect(lambda: self.scan.setEnabled(True))
-        self.worker.start()
-
-    def scan_done(self, rows):
-        self.devices.clear()
-        for d in rows:
-            rssi = (" • " + str(d["rssi"]) + " dBm") if d["rssi"] is not None else ""
-            item = QListWidgetItem(f'{d["name"]}  |  {d["address"]}{rssi}')
-            item.setData(Qt.ItemDataRole.UserRole, d["address"])
-            self.devices.addItem(item)
-        self.status.setText(f"Найдено устройств: {len(rows)}. Выбери свой Redmi Smart Band 2.")
-
-    def scan_failed(self, msg):
-        self.status.setText("Ошибка BLE: " + msg + "\\nПроверь Bluetooth и разрешения Windows.")
 
     def toggle_connection(self):
-        if self.connected and self.worker:
+        if self.connected and self.connect_worker:
             self.status.setText("Отключение…")
             self.connect_button.setEnabled(False)
-            self.worker.stop()
+            self.connect_worker.stop()
             return
         if not self.selected_address:
             return
-        self.status.setText("Подключение к выбранному устройству…")
+        self.status.setText("Подключаемся…")
         self.connect_button.setEnabled(False)
-        self.scan.setEnabled(False)
-        self.worker = BleConnectWorker(self.selected_address)
-        self.worker.connected.connect(self.connection_done)
-        self.worker.failed.connect(self.connection_failed)
-        self.worker.disconnected.connect(self.connection_closed)
-        self.worker.finished.connect(lambda: self.scan.setEnabled(True))
-        self.worker.start()
+        self.scan_button.setEnabled(False)
+        self.connect_worker = BleConnectWorker(self.selected_address)
+        self.connect_worker.connected.connect(self.connection_complete)
+        self.connect_worker.failed.connect(self.connection_failed)
+        self.connect_worker.disconnected.connect(self.connection_closed)
+        self.connect_worker.finished.connect(lambda: self.scan_button.setEnabled(True))
+        self.connect_worker.start()
 
-    def connection_done(self, services):
+    def connection_complete(self, services):
         self.connected = True
-        self.status.setText(f"BLE-соединение установлено. Найдено служб: {len(services)}. Пока только просмотр.")
+        self.status.setText(f"Подключено. Служб BLE: {len(services)}. Режим только для чтения.")
         self.connect_button.setText("Отключиться")
         self.connect_button.setEnabled(True)
         self.services.clear()
         for service in services:
             self.services.addItem(f'{service["description"]} • {service["uuid"]}')
 
-    def connection_failed(self, msg):
+    def connection_failed(self, error):
         self.connected = False
-        self.status.setText("Не удалось подключиться: " + msg)
+        self.status.setText("Не удалось подключиться: " + error)
         self.connect_button.setText("Подключиться")
         self.connect_button.setEnabled(bool(self.selected_address))
 
@@ -333,69 +411,66 @@ class DevicePage(QWidget):
         self.connect_button.setText("Подключиться")
         self.connect_button.setEnabled(bool(self.selected_address))
 
-class Window(QMainWindow):
+
+class MainWindow(QMainWindow):
     def __init__(self):
-        super().__init__(); self.store=Store(); self.setWindowTitle("NEXUS BAND OS • Companion"); self.resize(1050,720); self.setMinimumSize(850,580)
+        super().__init__()
+        self.store = WallpaperStore()
+        self.setWindowTitle("NEXUS BAND OS")
+        self.resize(1120, 760)
+        self.setMinimumSize(900, 620)
         self.setStyleSheet("""
-        QMainWindow,QWidget{background:#111018;color:#f2efff}
-        QLabel#muted{color:#aaa4bd}
-        QPushButton{background:#282239;border:1px solid #493b68;border-radius:9px;padding:10px;color:#f5f0ff;font-weight:600}
-        QPushButton:hover{background:#3a2d55}
-        QPushButton#primary{background:#7547d8;border:0}
-        QListWidget{background:#191622;border:1px solid #30283e;border-radius:10px;padding:6px}
-        QListWidget::item{padding:9px;border-radius:6px}
-        QListWidget::item:selected{background:#443064}
-        QComboBox,QLineEdit,QTextEdit{background:#211c2c;border:1px solid #493b68;border-radius:8px;padding:8px;color:#f5f0ff}
-        QFrame#panel{background:#191622;border:1px solid #30283e;border-radius:14px}
+            QMainWindow,QWidget { background:#0d0b13; color:#f4efff; font-family:'Segoe UI'; font-size:10pt; }
+            QFrame#sidebar,QFrame#panel { background:#171321; border:1px solid #30253f; border-radius:16px; }
+            QLabel#brand { color:#c7a6ff; font-size:25pt; font-weight:800; letter-spacing:2px; }
+            QLabel#pageTitle { font-size:23pt; font-weight:750; color:#fff; }
+            QLabel#muted { color:#a99fb9; }
+            QLabel#eyebrow { color:#c7a6ff; font-size:9pt; font-weight:700; letter-spacing:1px; }
+            QLabel#cardTitle { color:#fff; font-size:12pt; font-weight:700; }
+            QLabel#notice { color:#d8c8f5; background:#211a30; border:1px solid #49365f; border-radius:10px; padding:11px; }
+            QLabel#statusPill { color:#d9c6ff; background:#302344; border-radius:9px; padding:7px 10px; }
+            QPushButton { background:#241d30; color:#f4efff; border:1px solid #443456; border-radius:10px; padding:11px 14px; font-weight:650; }
+            QPushButton:hover { background:#352746; border-color:#8060ac; }
+            QPushButton#primary { background:#7547d8; border:0; color:white; }
+            QPushButton#primary:hover { background:#895ce9; }
+            QPushButton:disabled { color:#756d80; background:#1b1722; border-color:#2b2533; }
+            QListWidget { background:#15111d; border:1px solid #342a43; border-radius:12px; padding:7px; }
+            QListWidget::item { padding:10px; border-radius:8px; }
+            QListWidget::item:selected { background:#493267; }
+            QComboBox { background:#211a2b; color:#f4efff; border:1px solid #49365f; border-radius:8px; padding:8px; }
         """)
-        root=QWidget(); outer=QHBoxLayout(root); outer.setContentsMargins(18,18,18,18); outer.setSpacing(16)
-        sidebox=QFrame(); sidebox.setObjectName("panel"); sidebox.setFixedWidth(200); side=QVBoxLayout(sidebox)
-        logo=QLabel("NEXUS"); logo.setFont(QFont("Segoe UI",22,QFont.Weight.Bold)); logo.setStyleSheet("color:#b99aff")
-        side.addWidget(logo); side.addWidget(QLabel("BAND OS / COMPANION")); side.addSpacing(20)
-        self.nav=QListWidget(); self.nav.addItems(["Обои","Приложения","Устройство","Настройки"]); self.nav.setCurrentRow(0); side.addWidget(self.nav); side.addStretch(); side.addWidget(QLabel("REDMI SMART BAND 2\n172 × 320"))
-        self.stack=QStackedWidget(); self.stack.addWidget(self.wallpaper_page()); self.stack.addWidget(AppsPage(self.store.root)); self.stack.addWidget(DevicePage())
-        self.stack.addWidget(self.info_page("Настройки",f"Локальная библиотека:\n{self.store.root}\n\nИзображения хранятся только на этом компьютере."))
-        self.nav.currentRowChanged.connect(self.stack.setCurrentIndex); outer.addWidget(sidebox); outer.addWidget(self.stack,1); self.setCentralWidget(root); self.refresh()
-    def wallpaper_page(self):
-        page=QWidget(); layout=QVBoxLayout(page); head=QHBoxLayout(); title=QLabel("Моя галерея"); title.setFont(QFont("Segoe UI",22,QFont.Weight.Bold)); head.addWidget(title); head.addStretch()
-        add=QPushButton("＋ Добавить обои"); add.setObjectName("primary"); add.clicked.connect(self.import_images); head.addWidget(add); layout.addLayout(head)
-        hint=QLabel("Импортируй фотографии и настрой циферблат под экран браслета."); hint.setObjectName("muted"); layout.addWidget(hint)
-        row=QHBoxLayout(); self.list=QListWidget(); self.list.setIconSize(QSize(42,70)); self.list.setMinimumWidth(260); self.list.currentRowChanged.connect(self.select); row.addWidget(self.list,1)
-        panel=QFrame(); panel.setObjectName("panel"); box=QVBoxLayout(panel); box.setAlignment(Qt.AlignmentFlag.AlignHCenter); box.addWidget(QLabel("ПРЕДПРОСМОТР • 172 × 320"))
-        self.preview=Preview(); box.addWidget(self.preview); controls=QHBoxLayout()
-        self.mode=QComboBox(); self.mode.addItems(["Заполнить","Вписать"]); self.mode.currentTextChanged.connect(self.update_preview); controls.addWidget(self.mode)
-        self.position=QComboBox(); self.position.addItems(["Сверху","По центру","Снизу"]); self.position.currentTextChanged.connect(self.update_preview); controls.addWidget(self.position)
-        self.style=QComboBox(); self.style.addItems(["Тонкие","Крупные"]); self.style.currentTextChanged.connect(self.update_preview); controls.addWidget(self.style)
-        self.color=QComboBox(); self.color.addItems(["Белый","Чёрный","Фиолетовый"]); self.color.currentTextChanged.connect(self.update_preview); controls.addWidget(self.color); box.addLayout(controls)
-        actions=QHBoxLayout(); export=QPushButton("Экспорт PNG"); export.clicked.connect(self.export_watchface); actions.addWidget(export); delete=QPushButton("Удалить фото"); delete.clicked.connect(self.delete_selected); actions.addWidget(delete); box.addLayout(actions)
-        note=QLabel("Предпросмотр не отправляет файл на браслет."); note.setObjectName("muted"); box.addWidget(note); row.addWidget(panel); layout.addLayout(row,1); return page
-    def info_page(self,title,body):
-        page=QFrame(); page.setObjectName("panel"); box=QVBoxLayout(page); h=QLabel(title); h.setFont(QFont("Segoe UI",22,QFont.Weight.Bold)); t=QLabel(body); t.setWordWrap(True); t.setObjectName("muted"); box.addWidget(h); box.addSpacing(12); box.addWidget(t); box.addStretch(); return page
-    def refresh(self):
-        self.list.clear()
-        for item in self.store.items:
-            path=self.store.images/item["file"]; pix=QPixmap(str(path)).scaled(42,70,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation)
-            row=QListWidgetItem(item["name"]); row.setIcon(QIcon(pix)); self.list.addItem(row)
-        if self.store.items: self.list.setCurrentRow(0)
-        else: self.preview.setText("Добавь первое фото")
-    def import_images(self):
-        paths,_=QFileDialog.getOpenFileNames(self,"Выбери изображения","","Images (*.png *.jpg *.jpeg *.webp *.bmp)")
-        count=sum(1 for p in paths if self.store.add(p))
-        if count: self.refresh()
-        elif paths: QMessageBox.warning(self,"Импорт","Не удалось импортировать файлы.")
-    def select(self,i):
-        if 0<=i<len(self.store.items): self.preview.display(self.store.images/self.store.items[i]["file"],self.mode.currentText(),self.position.currentText(),self.style.currentText(),self.color.currentText())
-    def update_preview(self): self.select(self.list.currentRow())
-    def export_watchface(self):
-        if not self.preview.pixmap() or self.preview.pixmap().isNull(): QMessageBox.information(self,"Экспорт","Сначала выбери фотографию."); return
-        path,_=QFileDialog.getSaveFileName(self,"Сохранить циферблат","nexus-watchface.png","PNG (*.png)")
-        if path:
-            if not path.lower().endswith(".png"): path+=".png"
-            self.preview.export_image(path); QMessageBox.information(self,"Экспорт","PNG сохранён в размере 172 × 320. Это изображение, не прошивка браслета.")
-    def delete_selected(self):
-        i=self.list.currentRow()
-        if 0<=i<len(self.store.items) and QMessageBox.question(self,"Удалить","Удалить выбранные обои?")==QMessageBox.StandardButton.Yes: self.store.remove(i); self.refresh()
+        root = QWidget()
+        outer = QHBoxLayout(root); outer.setContentsMargins(18,18,18,18); outer.setSpacing(16)
+        sidebar = QFrame(); sidebar.setObjectName("sidebar"); sidebar.setFixedWidth(220)
+        side = QVBoxLayout(sidebar); side.setContentsMargins(16,20,16,16)
+        brand = QLabel("NEXUS"); brand.setObjectName("brand")
+        side.addWidget(brand)
+        caption = QLabel("BAND OS  /  REDMI BAND 2"); caption.setObjectName("muted")
+        side.addWidget(caption); side.addSpacing(28)
+        self.navigation = QListWidget()
+        self.navigation.setIconSize(QSize(20,20))
+        self.navigation.addItems(["◈   Прошивка", "▦   Приложения", "⌁   Устройство"])
+        self.navigation.setCurrentRow(0)
+        side.addWidget(self.navigation, 1)
+        footer = QLabel("DEVICE PROFILE\nRedmi Smart Band 2\n172 × 320 px")
+        footer.setObjectName("muted")
+        side.addWidget(footer)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(FirmwarePage(self.store))
+        self.pages.addWidget(AppsPage())
+        self.pages.addWidget(DevicePage())
+        self.navigation.currentRowChanged.connect(self.pages.setCurrentIndex)
+        outer.addWidget(sidebar); outer.addWidget(self.pages, 1)
+        self.setCentralWidget(root)
+
 
 def main():
-    app=QApplication(sys.argv); app.setApplicationName("NEXUS BAND OS"); window=Window(); window.show(); return app.exec()
-if __name__=="__main__": raise SystemExit(main())
+    app = QApplication(sys.argv)
+    app.setApplicationName("NEXUS BAND OS")
+    window = MainWindow()
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
