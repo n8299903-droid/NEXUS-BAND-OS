@@ -1,5 +1,5 @@
 from __future__ import annotations
-import ast, asyncio, json, shutil, sys, uuid
+import ast, asyncio, json, shutil, sys, uuid, threading
 from pathlib import Path
 from datetime import datetime
 from PySide6.QtCore import Qt, QSize, QThread, Signal, QTimer
@@ -63,6 +63,42 @@ class BleScanWorker(QThread):
                 rows.append({"name":name,"address":d.address,"rssi":getattr(d,"rssi",None)})
             self.found.emit(rows)
         except Exception as e: self.failed.emit(str(e))
+
+class BleConnectWorker(QThread):
+    connected = Signal(list)
+    failed = Signal(str)
+    disconnected = Signal()
+
+    def __init__(self, address):
+        super().__init__()
+        self.address = address
+        self._stop_event = threading.Event()
+        self.client = None
+
+    def stop(self):
+        self._stop_event.set()
+
+    def run(self):
+        try:
+            asyncio.run(self._session())
+        except Exception as e:
+            self.failed.emit(str(e))
+
+    async def _session(self):
+        from bleak import BleakClient
+        self.client = BleakClient(self.address, timeout=20.0)
+        await self.client.connect()
+        if not self.client.is_connected:
+            raise RuntimeError("Устройство не подтвердило BLE-подключение.")
+        services = []
+        for service in self.client.services:
+            services.append({"uuid": service.uuid, "description": service.description or "Служба BLE"})
+        self.connected.emit(services)
+        await asyncio.to_thread(self._stop_event.wait)
+        if self.client and self.client.is_connected:
+            await self.client.disconnect()
+        self.disconnected.emit()
+
 
 class AppsPage(QWidget):
     def __init__(self,root):
@@ -156,25 +192,129 @@ class AppsPage(QWidget):
 
 class DevicePage(QWidget):
     def __init__(self):
-        super().__init__(); self.worker=None; l=QVBoxLayout(self)
-        h=QLabel("Устройство"); h.setFont(QFont("Segoe UI",22,QFont.Weight.Bold)); l.addWidget(h)
-        l.addWidget(QLabel("Поиск поблизости через Bluetooth Low Energy (BLE). Зарядный кабель используется только для питания и зарядки."))
-        self.status=QLabel("Состояние: поиск ещё не запускался"); self.status.setObjectName("muted"); l.addWidget(self.status)
-        self.devices=QListWidget(); l.addWidget(self.devices)
-        row=QHBoxLayout(); self.scan=QPushButton("Найти BLE-устройства"); self.scan.setObjectName("primary"); self.scan.clicked.connect(self.start_scan); row.addWidget(self.scan)
-        self.clear=QPushButton("Очистить список"); self.clear.clicked.connect(self.devices.clear); row.addWidget(self.clear); l.addLayout(row)
-        note=QLabel("Важно: браслет может не показываться, если он уже занят соединением с телефоном или не рекламирует BLE в текущем режиме. Не отвязывай его от Mi Fitness ради теста."); note.setWordWrap(True); note.setObjectName("muted"); l.addWidget(note); l.addStretch()
+        super().__init__()
+        self.worker = None
+        self.selected_address = None
+        self.connected = False
+        l = QVBoxLayout(self)
+        h = QLabel("Устройство")
+        h.setFont(QFont("Segoe UI", 22, QFont.Weight.Bold))
+        l.addWidget(h)
+        intro = QLabel("Найди браслет через Bluetooth Low Energy (BLE), выбери его и попробуй подключиться. Кабель нужен только для зарядки.")
+        intro.setWordWrap(True)
+        l.addWidget(intro)
+        self.status = QLabel("Состояние: поиск ещё не запускался")
+        self.status.setObjectName("muted")
+        l.addWidget(self.status)
+        self.devices = QListWidget()
+        self.devices.currentItemChanged.connect(self.device_selected)
+        l.addWidget(self.devices)
+        row = QHBoxLayout()
+        self.scan = QPushButton("Найти BLE-устройства")
+        self.scan.setObjectName("primary")
+        self.scan.clicked.connect(self.start_scan)
+        row.addWidget(self.scan)
+        self.connect_button = QPushButton("Подключиться")
+        self.connect_button.setEnabled(False)
+        self.connect_button.clicked.connect(self.toggle_connection)
+        row.addWidget(self.connect_button)
+        self.clear = QPushButton("Очистить список")
+        self.clear.clicked.connect(self.clear_devices)
+        row.addWidget(self.clear)
+        l.addLayout(row)
+        l.addWidget(QLabel("Обнаруженные службы BLE (только просмотр):"))
+        self.services = QListWidget()
+        self.services.setMaximumHeight(150)
+        l.addWidget(self.services)
+        note = QLabel("Если браслет уже связан с Mi Fitness, приложение на телефоне может удерживать соединение. Не отвязывай и не сбрасывай браслет специально. Успешное подключение ещё не означает, что известен протокол загрузки циферблатов.")
+        note.setWordWrap(True)
+        note.setObjectName("muted")
+        l.addWidget(note)
+        l.addStretch()
+
+    def clear_devices(self):
+        if self.connected:
+            QMessageBox.information(self, "BLE", "Сначала отключи текущее устройство.")
+            return
+        self.devices.clear()
+        self.services.clear()
+        self.selected_address = None
+        self.connect_button.setEnabled(False)
+
+    def device_selected(self, current, previous):
+        self.selected_address = current.data(Qt.ItemDataRole.UserRole) if current else None
+        self.connect_button.setEnabled(bool(self.selected_address) or self.connected)
+        if self.selected_address and not self.connected:
+            self.status.setText("Выбрано устройство. Нажми «Подключиться» для проверки связи.")
+
     def start_scan(self):
-        if self.worker and self.worker.isRunning(): return
-        self.devices.clear(); self.status.setText("Сканирование 9 секунд…"); self.scan.setEnabled(False)
-        self.worker=BleScanWorker(); self.worker.found.connect(self.scan_done); self.worker.failed.connect(self.scan_failed); self.worker.finished.connect(lambda:self.scan.setEnabled(True)); self.worker.start()
-    def scan_done(self,rows):
+        if self.worker and self.worker.isRunning():
+            return
+        if self.connected:
+            QMessageBox.information(self, "BLE", "Сначала отключи текущее устройство.")
+            return
+        self.devices.clear()
+        self.services.clear()
+        self.selected_address = None
+        self.connect_button.setEnabled(False)
+        self.status.setText("Сканирование 9 секунд…")
+        self.scan.setEnabled(False)
+        self.worker = BleScanWorker()
+        self.worker.found.connect(self.scan_done)
+        self.worker.failed.connect(self.scan_failed)
+        self.worker.finished.connect(lambda: self.scan.setEnabled(True))
+        self.worker.start()
+
+    def scan_done(self, rows):
         self.devices.clear()
         for d in rows:
-            rssi=(" • "+str(d["rssi"])+" dBm") if d["rssi"] is not None else ""
-            self.devices.addItem(f'{d["name"]}  |  {d["address"]}{rssi}')
-        self.status.setText(f"Найдено устройств: {len(rows)}. Это обнаружение, не подключение.")
-    def scan_failed(self,msg): self.status.setText("Ошибка BLE: "+msg+"\nПроверь Bluetooth и установку bleak.")
+            rssi = (" • " + str(d["rssi"]) + " dBm") if d["rssi"] is not None else ""
+            item = QListWidgetItem(f'{d["name"]}  |  {d["address"]}{rssi}')
+            item.setData(Qt.ItemDataRole.UserRole, d["address"])
+            self.devices.addItem(item)
+        self.status.setText(f"Найдено устройств: {len(rows)}. Выбери свой Redmi Smart Band 2.")
+
+    def scan_failed(self, msg):
+        self.status.setText("Ошибка BLE: " + msg + "\\nПроверь Bluetooth и разрешения Windows.")
+
+    def toggle_connection(self):
+        if self.connected and self.worker:
+            self.status.setText("Отключение…")
+            self.connect_button.setEnabled(False)
+            self.worker.stop()
+            return
+        if not self.selected_address:
+            return
+        self.status.setText("Подключение к выбранному устройству…")
+        self.connect_button.setEnabled(False)
+        self.scan.setEnabled(False)
+        self.worker = BleConnectWorker(self.selected_address)
+        self.worker.connected.connect(self.connection_done)
+        self.worker.failed.connect(self.connection_failed)
+        self.worker.disconnected.connect(self.connection_closed)
+        self.worker.finished.connect(lambda: self.scan.setEnabled(True))
+        self.worker.start()
+
+    def connection_done(self, services):
+        self.connected = True
+        self.status.setText(f"BLE-соединение установлено. Найдено служб: {len(services)}. Пока только просмотр.")
+        self.connect_button.setText("Отключиться")
+        self.connect_button.setEnabled(True)
+        self.services.clear()
+        for service in services:
+            self.services.addItem(f'{service["description"]} • {service["uuid"]}')
+
+    def connection_failed(self, msg):
+        self.connected = False
+        self.status.setText("Не удалось подключиться: " + msg)
+        self.connect_button.setText("Подключиться")
+        self.connect_button.setEnabled(bool(self.selected_address))
+
+    def connection_closed(self):
+        self.connected = False
+        self.status.setText("Соединение закрыто.")
+        self.connect_button.setText("Подключиться")
+        self.connect_button.setEnabled(bool(self.selected_address))
 
 class Window(QMainWindow):
     def __init__(self):
